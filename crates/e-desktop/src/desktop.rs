@@ -143,6 +143,7 @@ pub struct Desktop {
     pub menu_project: Option<PathBuf>,
     pub drag: Option<Drag>,
     pub(crate) toasts: crate::notifications::Queue,
+    pub(crate) system_notifier: crate::system_notifications::SystemNotifier,
     notice_wake: Option<(Instant, Task<()>)>,
     pub(crate) paste_limit_error: Option<&'static str>,
     pub message_clock: crate::content::AnimationClock,
@@ -163,6 +164,7 @@ pub struct Desktop {
     pub reduced: bool,
     pub show_key_hints: bool,
     pub mask_sensitive_previews: bool,
+    pub system_notifications: bool,
     pub compact_tool_calls: bool,
     pub show_activity_icons: bool,
     pub align_chat_with_sidebar: bool,
@@ -357,6 +359,19 @@ impl Desktop {
         cx.observe_window_activation(window, |s, w, cx| {
             if w.is_window_active() {
                 s.branches.invalidate();
+                // Defer clearing the active conversation's banner so a notification click
+                // finishes delivering its response callback before removal.
+                cx.spawn_in(w, async move |view, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(600))
+                        .await;
+                    let _ = view.update_in(cx, |s, w, _| {
+                        if w.is_window_active() {
+                            s.clear_current_system_notification();
+                        }
+                    });
+                })
+                .detach();
             } else {
                 s.cancel();
                 s.cancel_image_drag();
@@ -549,6 +564,7 @@ impl Desktop {
             menu_project: None,
             drag: None,
             toasts: Default::default(),
+            system_notifier: Default::default(),
             notice_wake: None,
             paste_limit_error: None,
             message_clock: Default::default(),
@@ -569,6 +585,7 @@ impl Desktop {
             reduced,
             show_key_hints: initial.as_ref().is_none_or(|s| s.show_key_hints),
             mask_sensitive_previews: initial.as_ref().is_none_or(|s| s.mask_sensitive_previews),
+            system_notifications: initial.as_ref().is_none_or(|s| s.system_notifications),
             compact_tool_calls: initial.as_ref().is_some_and(|s| s.compact_tool_calls),
             show_activity_icons: initial.as_ref().is_some_and(|s| s.show_activity_icons),
             align_chat_with_sidebar: initial.as_ref().is_none_or(|s| s.align_chat_with_sidebar),
@@ -740,6 +757,7 @@ impl Desktop {
             reduced: self.reduced,
             show_key_hints: self.show_key_hints,
             mask_sensitive_previews: self.mask_sensitive_previews,
+            system_notifications: self.system_notifications,
             compact_tool_calls: self.compact_tool_calls,
             show_activity_icons: self.show_activity_icons,
             align_chat_with_sidebar: self.align_chat_with_sidebar,
@@ -1603,9 +1621,10 @@ impl Desktop {
         }
     }
     fn note_chat_focus(&mut self, key: Key) {
-        if !self.chats.contains_key(&key) {
+        let Some(session_id) = self.chats.get(&key).map(|c| c.session.info.id.clone()) else {
             return;
-        }
+        };
+        self.clear_session_system_notification(&session_id);
         self.voice.focus_chat(key);
         if self.recent_chats.last() != Some(&key) {
             self.recent_chats.retain(|k| *k != key);
@@ -2593,6 +2612,7 @@ impl Desktop {
                 let finished = matches!(other, State(_, Status::Idle | Status::Unread))
                     && c.composer.pending.is_none();
                 let mut feedback = None;
+                let mut system_alert = None;
                 match other {
                     Children(_, rows) => c.session.children = rows,
                     CallbacksPaused(_, paused) => c.session.callbacks_paused = paused,
@@ -2615,6 +2635,15 @@ impl Desktop {
                         c.session.force_end = fence;
                     }
                     State(_, s) => {
+                        if let Some(kind) =
+                            crate::system_notifications::evaluate_state_transition(
+                                c.session.synchronized.is_some(),
+                                c.session.status,
+                                s,
+                            )
+                        {
+                            system_alert = Some(kind);
+                        }
                         if (s == Status::Working) != (c.session.status == Status::Working) {
                             c.composer.composer_hint =
                                 self.shortcuts.composer_hint(s == Status::Working).into();
@@ -2774,6 +2803,13 @@ impl Desktop {
                         {
                             return;
                         }
+                        if let Some(kind) = crate::system_notifications::evaluate_decision(
+                            c.session.synchronized.is_some(),
+                            c.session.decision.as_ref().map(|(id, _)| *id),
+                            d.as_ref().map(|(id, review)| (*id, review)),
+                        ) {
+                            system_alert = Some(kind);
+                        }
                         if d.as_ref().map(|(id, _)| id)
                             != c.session.decision.as_ref().map(|(id, _)| id)
                         {
@@ -2783,6 +2819,13 @@ impl Desktop {
                         c.session.decision = d;
                     }
                     Questions(_, prompt) => {
+                        if let Some(kind) = crate::system_notifications::evaluate_questions(
+                            c.session.synchronized.is_some(),
+                            c.questions.as_ref().map(|p| p.nonce()),
+                            prompt.as_ref(),
+                        ) {
+                            system_alert = Some(kind);
+                        }
                         if let Some(prompt) = prompt.filter(|p| !p.questions.is_empty()) {
                             if let Some(panel) =
                                 c.questions.as_mut().filter(|p| p.nonce() == prompt.nonce)
@@ -2875,6 +2918,9 @@ impl Desktop {
                 }
                 if let Some(feedback) = feedback {
                     self.report(feedback);
+                }
+                if let Some(kind) = system_alert {
+                    self.notify_system(k, kind, w);
                 }
                 if watching && (blocked || finished) {
                     if blocked {

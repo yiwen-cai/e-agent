@@ -70,4 +70,98 @@ impl Desktop {
             (due, task)
         });
     }
+
+    pub(crate) fn notify_system(
+        &mut self,
+        key: Key,
+        kind: crate::system_notifications::EventKind,
+        w: &Window,
+    ) {
+        if !crate::system_notifications::should_dispatch(
+            self.system_notifications,
+            self.demo,
+            w.is_window_active(),
+        ) {
+            return;
+        }
+        let Some(chat) = self.chats.get(&key) else {
+            return;
+        };
+        let session_id = chat.session.info.id.clone();
+        if session_id.is_empty() {
+            return;
+        }
+        let alert = crate::system_notifications::Alert {
+            session_id,
+            title: self.title(key),
+            kind,
+        };
+        let content = crate::system_notifications::format_alert(&alert);
+        #[cfg(target_os = "macos")]
+        if crate::macos::notifications::post(&content) {
+            self.system_notifier.record_delivered(content.identifier);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = content;
+    }
+
+    pub(crate) fn clear_system_notifications(&mut self) {
+        let identifiers = self.system_notifier.take_all();
+        #[cfg(target_os = "macos")]
+        crate::macos::notifications::clear(&identifiers);
+        #[cfg(not(target_os = "macos"))]
+        let _ = identifiers;
+    }
+
+    pub(crate) fn clear_current_system_notification(&mut self) {
+        let Some(session_id) = self
+            .chats
+            .get(&self.current)
+            .map(|c| c.session.info.id.clone())
+            .filter(|id| !id.is_empty())
+        else {
+            return;
+        };
+        self.clear_session_system_notification(&session_id);
+    }
+
+    pub(crate) fn clear_session_system_notification(&mut self, session_id: &str) {
+        let Some(identifier) = self.system_notifier.take_for_session(session_id) else {
+            return;
+        };
+        #[cfg(target_os = "macos")]
+        crate::macos::notifications::clear(&[identifier]);
+        #[cfg(not(target_os = "macos"))]
+        let _ = identifier;
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn set_system_notifications(&mut self, enabled: bool) {
+        self.system_notifications = enabled;
+        if enabled && !self.demo {
+            crate::macos::notifications::request_authorization();
+        } else if !enabled {
+            self.clear_system_notifications();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn focus_session_by_id(
+        &mut self,
+        session_id: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_session_system_notification(session_id);
+        let key = self
+            .chats
+            .iter()
+            .find(|(_, chat)| chat.session.info.id == session_id)
+            .map(|(&key, _)| key);
+        if let Some(key) = key {
+            self.open_sidebar_session(key, w, cx);
+        } else {
+            cx.notify();
+        }
+    }
 }

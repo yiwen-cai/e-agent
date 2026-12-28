@@ -436,7 +436,7 @@ impl Desktop {
                     .on_click(click(cx, move |s, w, cx| s.change_language(lang, w, cx))),
             );
         }
-        column()
+        let mut content = column()
             .flex_none()
             .gap(px(10.))
             .child(section(tr("界面语言", "Display language"), cx))
@@ -447,7 +447,37 @@ impl Desktop {
                     "Applies to the desktop only, not the terminal.",
                 ),
                 cx,
-            ))
+            ));
+        #[cfg(target_os = "macos")]
+        {
+            content = content
+                .child(section(tr("通知", "Notifications"), cx).mt(px(10.)))
+                .child(
+                    Toggle::new(
+                        "settings-system-notifications",
+                        tr(
+                            "后台完成与决策通知",
+                            "Background completion and decision notifications",
+                        ),
+                        self.system_notifications,
+                    )
+                    .on_toggle(
+                        w,
+                        cx,
+                        click(cx, |s, _, _| {
+                            s.set_system_notifications(!s.system_notifications);
+                        }),
+                    ),
+                )
+                .child(description(
+                    tr(
+                        "当桌面端不在前台时，在回合完成、出错或需要审批/回答时发送 macOS 系统通知。",
+                        "Send macOS notifications when replies finish, fail, or need approval/answers while Desktop is in the background.",
+                    ),
+                    cx,
+                ));
+        }
+        content
             .child(section(tr("隐私", "Privacy"), cx).mt(px(10.)))
             .child(
                 Toggle::new(

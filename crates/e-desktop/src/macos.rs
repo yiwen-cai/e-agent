@@ -1,6 +1,8 @@
 use crate::{desktop::Desktop, i18n::tr};
 use yummy_gpui::kit::{base::input, gpui, *};
 
+pub(crate) mod notifications;
+
 actions!(
     desktop,
     [
@@ -33,6 +35,7 @@ pub fn configure(options: &mut WindowOptions) {
 }
 
 pub fn install(handle: AnyWindowHandle, view: &Entity<Desktop>, cx: &mut App) {
+    notifications::install(handle, view, cx);
     handle
         .update(cx, |_, window, cx| {
             monitor_option_keys(window, view, cx);

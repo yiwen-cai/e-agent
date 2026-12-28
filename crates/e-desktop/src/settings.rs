@@ -142,6 +142,8 @@ pub struct Saved {
     pub show_key_hints: bool,
     #[serde(default = "enabled_by_default")]
     pub mask_sensitive_previews: bool,
+    #[serde(default = "enabled_by_default")]
+    pub system_notifications: bool,
     #[serde(default)]
     pub compact_tool_calls: bool,
     #[serde(default)]
